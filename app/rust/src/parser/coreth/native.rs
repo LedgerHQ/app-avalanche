@@ -960,6 +960,107 @@ mod tests {
         assert!(!pages.iter().any(|p| p.contains("ERC-721")), "{pages:#?}");
     }
 
+    fn erc721_call(selector: &str, token_id: u64, tail: &[u8]) -> Vec<u8> {
+        let mut data = hex::decode(selector).unwrap();
+        data.extend_from_slice(&[0; 12]);
+        data.extend_from_slice(&[0xc3; 20]);
+        data.extend_from_slice(&[0; 12]);
+        data.extend_from_slice(&RECIPIENT);
+        data.extend_from_slice(&[0; 24]);
+        data.extend_from_slice(&token_id.to_be_bytes());
+        data.extend_from_slice(tail);
+        data
+    }
+
+    fn page(pages: &[String], title: &str, message: &str) -> bool {
+        pages
+            .iter()
+            .any(|p| *p == std::format!("{title:?}: {message:?}"))
+    }
+
+    // AVAX-31: an ERC-721 transfer shows who the token is taken from, and the
+    // token ID as the number it is.
+    #[test]
+    #[cfg(feature = "erc721")]
+    #[serial_test::file_serial(path)]
+    fn erc721_transfer_shows_from_and_decimal_token_id() {
+        provide_smol_joes_info();
+
+        for selector in ["23b872dd", "42842e0e"] {
+            let data = erc721_call(selector, 1_234_567, &[]);
+            let pages = render_all(eip1559_tx(AVAX_C_CHAIN_MAINNET_ID, &SMOL_JOES, 0, &data));
+
+            assert!(
+                page(&pages, "From", "0xc3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"),
+                "{pages:#?}"
+            );
+            assert!(page(&pages, "TokenID", "1234567"), "{pages:#?}");
+        }
+    }
+
+    // AVAX-31: the data passed to safeTransferFrom(from, to, id, data) is
+    // signed, so it is shown as its length and hash.
+    #[test]
+    #[cfg(feature = "erc721")]
+    #[serial_test::file_serial(path)]
+    fn erc721_safe_transfer_data_is_shown() {
+        provide_smol_joes_info();
+
+        // offset, length, "hello" padded to a word
+        let mut tail = std::vec![0u8; 31];
+        tail.push(0x80);
+        tail.extend_from_slice(&[0; 31]);
+        tail.push(5);
+        tail.extend_from_slice(b"hello");
+        tail.extend_from_slice(&[0; 27]);
+
+        let data = erc721_call("b88d4fde", 1, &tail);
+        let pages = render_all(eip1559_tx(AVAX_C_CHAIN_MAINNET_ID, &SMOL_JOES, 0, &data));
+
+        assert!(page(&pages, "Data Length", "5 bytes"), "{pages:#?}");
+        assert!(
+            page(
+                &pages,
+                "Data Hash",
+                "0x1c8aff950685c2ed4bc3174f3472287b56d9517b9c948127319a09a7a36deac8"
+            ),
+            "{pages:#?}"
+        );
+
+        // empty data adds no screens
+        let mut empty = std::vec![0u8; 31];
+        empty.push(0x80);
+        empty.extend_from_slice(&[0; 32]);
+        let data = erc721_call("b88d4fde", 1, &empty);
+        let pages = render_all(eip1559_tx(AVAX_C_CHAIN_MAINNET_ID, &SMOL_JOES, 0, &data));
+        assert!(pages.iter().any(|p| p.contains("ERC-721")), "{pages:#?}");
+        assert!(!pages.iter().any(|p| p.contains("Data")), "{pages:#?}");
+    }
+
+    // AVAX-31: bytes an ERC-721 view cannot show are not decoded as ERC-721.
+    #[test]
+    #[cfg(feature = "erc721")]
+    #[serial_test::file_serial(path)]
+    fn erc721_safe_transfer_extra_bytes_not_hidden() {
+        provide_smol_joes_info();
+
+        let mut bad_padding = std::vec![0u8; 31];
+        bad_padding.push(0x80);
+        bad_padding.extend_from_slice(&[0; 31]);
+        bad_padding.push(1);
+        bad_padding.extend_from_slice(&[0xaa; 32]);
+
+        for data in [
+            // the 3-argument overload with trailing bytes
+            erc721_call("42842e0e", 1, &[0xaa; 32]),
+            // data whose padding carries bytes
+            erc721_call("b88d4fde", 1, &bad_padding),
+        ] {
+            let pages = render_all(eip1559_tx(AVAX_C_CHAIN_MAINNET_ID, &SMOL_JOES, 0, &data));
+            assert!(!pages.iter().any(|p| p.contains("ERC-721")), "{pages:#?}");
+        }
+    }
+
     /// The ERC-721 calls that show the collection name: transferFrom,
     /// approve(RECIPIENT, 1) and setApprovalForAll(RECIPIENT, true)
     #[cfg(feature = "erc721")]
