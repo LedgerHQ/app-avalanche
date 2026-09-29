@@ -258,7 +258,15 @@ static zxerr_t sign_hash_getItem(int8_t displayIdx, char *outKey, uint16_t outKe
                                  uint8_t pageIdx, uint8_t *pageCount) {
     if (displayIdx == -1) {
         snprintf(outKey, outKeyLen, "Sign hash");
-        snprintf(outVal, outValLen, " ");
+        // Not snprintf: it zero-fills all outValLen bytes, and zxlib's Nano
+        // REVIEW_GROUP_TXN title passes MAX_CHARS_PER_VALUE1_LINE (4096 on
+        // Nano S+) for its MAX_CHARS_SUBMSG_LINE (2048) intro_submsg_buf. The
+        // fill wiped the review flow being built right after that buffer.
+        if (outValLen < 2) {
+            return zxerr_buffer_too_small;
+        }
+        outVal[0] = ' ';
+        outVal[1] = '\0';
         *pageCount = 1;
         return zxerr_ok;
     }
