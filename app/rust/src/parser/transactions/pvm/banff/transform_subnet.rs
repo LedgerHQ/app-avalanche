@@ -44,7 +44,7 @@ const PARAMETER_ITEMS: u8 = 12;
 #[repr(C)]
 #[cfg_attr(test, derive(Debug))]
 pub struct TransformSubnetTx<'b> {
-    tx_header: Header<'b>,
+    pub tx_header: Header<'b>,
     pub base_tx: BaseTxFields<'b, PvmOutput<'b>>,
 
     subnet_id: SubnetId<'b>,

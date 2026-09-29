@@ -6,6 +6,7 @@ input_file: src/parser/testvectors/register_l1_validator.json
 ---
 [
     "RegisterL1Val": "Transaction",
+    "Network": "Fuji",
     "Validator": "NodeID-KUhfajVUcCf2g5UXsZ1EXZpFYryppFRcZ",
     "Weight": "1",
     "Balance (AVAX)": "0.1",

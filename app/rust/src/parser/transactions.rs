@@ -94,8 +94,8 @@ cfg_if! {
 use self::pvm::PvmBaseTx;
 
 use super::{
-    ChainId, FromBytes, NetworkInfo, ParserError, AVM_EXPORT_TX, AVM_IMPORT_TX, AVM_OPERATION_TX,
-    EVM_EXPORT_TX, TRANSFER_TX,
+    ChainId, FromBytes, NetworkId, NetworkInfo, ParserError, AVM_EXPORT_TX, AVM_IMPORT_TX,
+    AVM_OPERATION_TX, EVM_EXPORT_TX, TRANSFER_TX,
 };
 
 #[cfg(feature = "create-asset")]
@@ -131,6 +131,7 @@ impl TryFrom<(u32, NetworkInfo)> for Transaction__Type {
 
     fn try_from(value: (u32, NetworkInfo)) -> Result<Self, Self::Error> {
         crate::sys::zemu_log_stack("TransactionType::TryFrom\x00");
+        let chain_id = value.1.chain_id;
         let tx_type = match value.0 {
             PVM_EXPORT_TX => Transaction__Type::PExport,
             PVM_IMPORT_TX => Transaction__Type::PImport,
@@ -188,6 +189,25 @@ impl TryFrom<(u32, NetworkInfo)> for Transaction__Type {
             }
             _ => return Err(ParserError::InvalidTransactionType),
         };
+
+        // A type ID only names a transaction on the chain whose codec defines
+        // it: the P-Chain and X-Chain number their types independently, and
+        // several IDs mean different things on each. Only CExport, CImport
+        // and CreateAsset were checked; any other type parsed on whatever
+        // chain the header named, and the review never shows the chain.
+        let expected_chain = match tx_type {
+            Transaction__Type::CExport | Transaction__Type::CImport => ChainId::CChain,
+            Transaction__Type::XImport
+            | Transaction__Type::XExport
+            | Transaction__Type::XOperation
+            | Transaction__Type::Transfer => ChainId::XChain,
+            #[cfg(feature = "create-asset")]
+            Transaction__Type::XAsset => ChainId::XChain,
+            _ => ChainId::PChain,
+        };
+        if chain_id != expected_chain {
+            return Err(ParserError::InvalidChainId);
+        }
 
         Ok(tx_type)
     }
@@ -893,6 +913,87 @@ impl Transaction<'_> {
         }
     }
 
+    /// The header every transaction type starts with.
+    fn header(&self) -> &Header<'_> {
+        match self {
+            Self::XImport(tx) => &tx.0.tx_header,
+            Self::XExport(tx) => &tx.0.tx_header,
+            Self::XOperation(tx) => &tx.tx_header,
+            Self::PImport(tx) => &tx.0.tx_header,
+            Self::PExport(tx) => &tx.0.tx_header,
+            Self::CImport(tx) => &tx.tx_header,
+            Self::CExport(tx) => &tx.tx_header,
+            Self::Transfer(tx) => &tx.header,
+            Self::PBase(tx) => &tx.header,
+            #[cfg(feature = "create-asset")]
+            Self::XAsset(tx) => &tx.tx_header,
+            #[cfg(feature = "add-validator")]
+            Self::Validator(tx) => &tx.tx_header,
+            #[cfg(feature = "add-subnet-validator")]
+            Self::SubnetValidator(tx) => &tx.tx_header,
+            #[cfg(feature = "add-delegator")]
+            Self::Delegator(tx) => &tx.tx_header,
+            #[cfg(feature = "create-chain")]
+            Self::CreateChain(tx) => &tx.tx_header,
+            #[cfg(feature = "create-subnet")]
+            Self::CreateSubnet(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::RemoveSubnetValidator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::TransformSubnet(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::PermissionlessValidator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::PermissionlessDelegator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::ConvertSubnetToL1(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::IncreaseL1ValidatorBalance(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::DisableL1Validator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::SetL1ValidatorWeight(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::RegisterL1Validator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::AutoRenewedValidator(tx) => &tx.tx_header,
+            #[cfg(feature = "banff")]
+            Self::SetAutoRenewedValidatorConfig(tx) => &tx.tx_header,
+        }
+    }
+
+    /// Off mainnet, a Network screen follows the transaction type. The
+    /// network was otherwise only implied by the address prefix, and not at
+    /// all on screens without an address.
+    fn network_items(&self) -> u8 {
+        match self.header().network_id() {
+            Ok(NetworkId::Mainnet) => 0,
+            _ => 1,
+        }
+    }
+
+    fn render_network(
+        &self,
+        title: &mut [u8],
+        message: &mut [u8],
+        page: u8,
+    ) -> Result<u8, zemu_sys::ViewError> {
+        use bolos::{pic_str, PIC};
+
+        let label = pic_str!(b"Network");
+        title[..label.len()].copy_from_slice(label);
+
+        let name: &[u8] = match self.header().network_id() {
+            Ok(NetworkId::Mainnet) => pic_str!(b"Mainnet"),
+            Ok(NetworkId::Fuji) => pic_str!(b"Fuji"),
+            Ok(NetworkId::Local) => pic_str!(b"Local"),
+            Ok(NetworkId::Custom) => pic_str!(b"Custom"),
+            Ok(NetworkId::Devnet) => pic_str!(b"Devnet"),
+            Err(_) => return Err(ViewError::Unknown),
+        };
+        handle_ui_message(name, message, page)
+    }
+
     fn memo_items(&self) -> u8 {
         match self.memo() {
             Some(memo) if !memo.is_empty() => 1,
@@ -938,6 +1039,7 @@ impl DisplayableItem for Transaction<'_> {
         checked_add!(
             ViewError::Unknown,
             self.inner_num_items()?,
+            self.network_items(),
             self.memo_items()
         )
     }
@@ -949,6 +1051,13 @@ impl DisplayableItem for Transaction<'_> {
         message: &mut [u8],
         page: u8,
     ) -> Result<u8, zemu_sys::ViewError> {
+        // The Network screen, when there is one, is item 1, right after the
+        // transaction type.
+        let item_n = match (self.network_items(), item_n) {
+            (1, 1) => return self.render_network(title, message, page),
+            (1, n) if n > 1 => n - 1,
+            (_, n) => n,
+        };
         let inner = self.inner_num_items()?;
         if self.memo_items() == 1 && item_n == inner {
             return self.render_memo(title, message, page);
