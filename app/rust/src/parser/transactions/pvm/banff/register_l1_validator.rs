@@ -1,6 +1,5 @@
 use crate::checked_add;
-use crate::parser::{nano_avax_to_fp_str, WarpMessage, ADDRESS_LEN};
-use crate::utils::hex_encode;
+use crate::parser::{nano_avax_to_fp_str, WarpMessage};
 use crate::{
     handlers::handle_ui_message,
     parser::{
@@ -122,13 +121,12 @@ impl DisplayableItem for RegisterL1ValidatorTx<'_> {
         if let crate::parser::AddressedCallPayload::RegisterL1Validator(ref msg) =
             self.warp_message.payload.payload
         {
-            let n_addresses =
-                msg.remaining_balance_owner.addresses.len() + msg.disable_owner.addresses.len();
             checked_add!(
                 ViewError::Unknown,
                 FIXED_FIELDS_LEN,
                 self.base_tx.base_outputs_num_items()?,
-                n_addresses as u8
+                msg.remaining_balance_owner.num_items()?,
+                msg.disable_owner.num_items()?
             )
         } else {
             Err(ViewError::NoData)
@@ -151,9 +149,8 @@ impl DisplayableItem for RegisterL1ValidatorTx<'_> {
         if let crate::parser::AddressedCallPayload::RegisterL1Validator(ref msg) =
             self.warp_message.payload.payload
         {
-            let n_remain_addresses = msg.remaining_balance_owner.addresses.len();
-            let n_disable_addresses = msg.disable_owner.addresses.len();
-            let prefix = pic_str!(b"0x"!);
+            let n_remain_items = msg.remaining_balance_owner.num_items()? as usize;
+            let n_disable_items = msg.disable_owner.num_items()? as usize;
 
             // The base outputs sit between the balance and the fee, so the
             // owner addresses no longer start at a fixed index.
@@ -163,8 +160,8 @@ impl DisplayableItem for RegisterL1ValidatorTx<'_> {
                 .checked_add(output_items)
                 .ok_or(ViewError::Unknown)?;
             let start_remain = end_outputs as usize + 1;
-            let start_disable = start_remain + n_remain_addresses;
-            let end_disable = start_disable + n_disable_addresses;
+            let start_disable = start_remain + n_remain_items;
+            let end_disable = start_disable + n_disable_items;
 
             match item_n {
                 0 => {
@@ -211,37 +208,31 @@ impl DisplayableItem for RegisterL1ValidatorTx<'_> {
 
                     handle_ui_message(fee_buff, message, page)
                 }
+                // The owners are P-Chain addresses; they used to be shown as
+                // raw hex key hashes, which no wallet displays or accepts.
                 x if (start_remain..start_disable).contains(&(x as usize)) => {
-                    let label = pic_str!(b"Rem Addr");
-                    title[..label.len()].copy_from_slice(label);
-
-                    let mut out = [0; ADDRESS_LEN * 2 + 2];
-                    let mut sz = prefix.len();
-                    out[..prefix.len()].copy_from_slice(&prefix[..]);
-
-                    sz += hex_encode(
-                        msg.remaining_balance_owner.addresses[x as usize - start_remain],
-                        &mut out[prefix.len()..],
+                    let hrp = self.tx_header.hrp().map_err(|_| ViewError::Unknown)?;
+                    msg.remaining_balance_owner.render_item_with_label(
+                        hrp,
+                        pic_str!(b"Rem Addr"),
+                        pic_str!(b"Anyone (no owner)"),
+                        (x as usize - start_remain) as u8,
+                        title,
+                        message,
+                        page,
                     )
-                    .map_err(|_| ViewError::Unknown)?;
-
-                    handle_ui_message(&out[..sz], message, page)
                 }
                 x if (start_disable..end_disable).contains(&(x as usize)) => {
-                    let label = pic_str!(b"Disabler");
-                    title[..label.len()].copy_from_slice(label);
-
-                    let mut out = [0; ADDRESS_LEN * 2 + 2];
-                    let mut sz = prefix.len();
-                    out[..prefix.len()].copy_from_slice(&prefix[..]);
-
-                    sz += hex_encode(
-                        msg.disable_owner.addresses[x as usize - start_disable],
-                        &mut out[prefix.len()..],
+                    let hrp = self.tx_header.hrp().map_err(|_| ViewError::Unknown)?;
+                    msg.disable_owner.render_item_with_label(
+                        hrp,
+                        pic_str!(b"Disabler"),
+                        pic_str!(b"Anyone"),
+                        (x as usize - start_disable) as u8,
+                        title,
+                        message,
+                        page,
                     )
-                    .map_err(|_| ViewError::Unknown)?;
-
-                    handle_ui_message(&out[..sz], message, page)
                 }
                 _ => Err(ViewError::NoData),
             }
@@ -308,6 +299,50 @@ mod tests {
 
         let reduced = pages.iter().map(ReducedPage::from).collect::<Vec<_>>();
         insta::assert_debug_snapshot!(reduced);
+    }
+
+    /// The owners are who gets the validator's remaining balance back and
+    /// who may disable it. They have to be shown as the P-Chain addresses
+    /// wallets use, not as raw key hashes.
+    #[test]
+    fn register_l1_validator_shows_owners_as_addresses() {
+        use crate::parser::{Address, FromBytes, MAX_ADDRESS_ENCODED_LEN};
+
+        let (_, tx) = RegisterL1ValidatorTx::from_bytes(REGISTER_L1_VALIDATOR_DATA).unwrap();
+        let crate::parser::AddressedCallPayload::RegisterL1Validator(ref msg) =
+            tx.warp_message.payload.payload
+        else {
+            panic!("Expected RegisterL1Validator payload");
+        };
+        let hrp = tx.tx_header.hrp().unwrap();
+
+        let mut shown = Vec::new();
+        for i in 0..tx.num_items().unwrap() {
+            let mut page = Page::<18, 1024>::default();
+            tx.render_item(i, &mut page.title, &mut page.message, 0)
+                .unwrap();
+            shown.push(format!("{:?}", ReducedPage::from(&page)));
+        }
+
+        for (label, owner) in [
+            ("Rem Addr", &msg.remaining_balance_owner),
+            ("Disabler", &msg.disable_owner),
+        ] {
+            assert!(!owner.addresses.is_empty());
+            for raw in owner.addresses {
+                let (_, address) = Address::from_bytes(&raw[..]).unwrap();
+                let mut encoded = [0; MAX_ADDRESS_ENCODED_LEN];
+                let len = address.encode_into(hrp, &mut encoded[..]).unwrap();
+                let encoded = core::str::from_utf8(&encoded[..len]).unwrap();
+                let expected = format!("{:?}: {:?}", label, encoded);
+                assert!(
+                    shown.contains(&expected),
+                    "{} not in {:#?}",
+                    expected,
+                    shown
+                );
+            }
+        }
     }
 
     /// The declared warp size is the only thing bounding that region, so a host
