@@ -266,6 +266,11 @@ __Z_INLINE void handleSignAvaxHash(volatile uint32_t *flags, volatile uint32_t *
         // we received in one go the root path
         // and 32-bytes hash
         // so append it to our internal buffer and parse it
+        //
+        // A new request ends any earlier session first, so a FIRST_MESSAGE
+        // that fails anywhere below (length, parse) cannot leave the previous
+        // (PATH, HASH) live for the next suffix APDU.
+        clean_up_hash_globals();
         tx_initialize();
         tx_reset();
 

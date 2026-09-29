@@ -332,3 +332,39 @@ describe.each(REJECTION_REGRESSION_MODELS)('signHash last suffix [%s]', function
     }
   })
 })
+
+describe.each(REJECTION_REGRESSION_MODELS)('signHash failed first message [%s]', function (m) {
+  // A FIRST_MESSAGE that fails to parse must end any earlier session. Before,
+  // the cleanup for that case lived only in Rust code the device never runs,
+  // so the (PATH, HASH) approved for the earlier request stayed live and a
+  // following suffix still signed it.
+  test('a refused first message releases the earlier session', async function () {
+    const sim = new Zemu(m.path)
+    try {
+      await sim.start(defaultOptions(m))
+      const transport = sim.getTransport()
+      const hash = Buffer.from(sha256('Earlier Avalanche hash'), 'hex')
+
+      const review = transport.send(0x80, 0x04, 0x01, 0x00, Buffer.concat([signingRoot(), hash]))
+      await sim.waitUntilScreenIsNot(sim.getMainMenuSnapshot())
+      await sim.navigateUntilText('.', 'unused', sim.startOptions.approveKeyword, true, false)
+      await review
+
+      // The session is live: a suffix signs.
+      const signature = await transport.send(0x80, 0x04, 0x03, 0x00, pathSuffix(0, 0))
+      expect(signature.length).toEqual(65 + 2)
+
+      // New request, hash one byte short: refused while parsing
+      // (APDU_CODE_DATA_INVALID, 0x6984).
+      await expect(
+        transport.send(0x80, 0x04, 0x01, 0x00, Buffer.concat([signingRoot(), hash.subarray(0, 31)])),
+      ).rejects.toMatchObject({ statusCode: 0x6984 })
+
+      await expect(transport.send(0x80, 0x04, 0x02, 0x00, pathSuffix(0, 0))).rejects.toMatchObject({
+        statusCode: LedgerError.ExecutionError,
+      })
+    } finally {
+      await sim.close()
+    }
+  })
+})

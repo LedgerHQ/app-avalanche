@@ -284,6 +284,10 @@ pub unsafe extern "C" fn _parser_read(ctx: *const parser_context_t) -> u32 {
 
         Instruction::SignAvaxHash => {
             if let Err(e) = SignHash::parse_hash(data) {
+                // This is the device's FIRST_MESSAGE path. A request that
+                // fails to parse starts no session, and must not leave an
+                // earlier one live.
+                _ = crate::handlers::avax::sign_hash::cleanup_globals();
                 return e as u32;
             }
             *parsed() = Some(Instruction::SignAvaxHash);

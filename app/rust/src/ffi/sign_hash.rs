@@ -37,8 +37,8 @@ pub unsafe extern "C" fn _get_hash(out: *mut u8, len: u16) -> u16 {
     ZxError::Ok as _
 }
 
-/// Called from the sign-hash review's approve callback: the hash stored by
-/// `_parse_sign_hash_tx` becomes signable.
+/// Called from the sign-hash review's approve callback: the hash stored when
+/// the FIRST_MESSAGE was parsed (`_parser_read`) becomes signable.
 #[no_mangle]
 pub unsafe extern "C" fn _approve_sign_hash() -> u16 {
     if Sign::get_hash().is_err() {
@@ -99,12 +99,15 @@ pub unsafe extern "C" fn _clean_up_eth() {
         .take();
 }
 
+/// Not called by the C code: the device parses a sign-hash FIRST_MESSAGE
+/// through `tx_avax_parse_hash` -> `_parser_read`, whose `SignAvaxHash` arm
+/// applies the same cleanup on failure.
 #[no_mangle]
 pub unsafe extern "C" fn _parse_sign_hash_tx(input: *const u8, len: u16) -> u32 {
     let data = core::slice::from_raw_parts(input, len as _);
     if let Err(e) = Sign::parse_hash(data) {
-        // This is the device's FIRST_MESSAGE path. A request that fails to
-        // parse starts no session, and must not leave an earlier one live.
+        // A request that fails to parse starts no session, and must not leave
+        // an earlier one live.
         _ = crate::handlers::avax::sign_hash::cleanup_globals();
         return e as _;
     }
@@ -115,9 +118,14 @@ pub unsafe extern "C" fn _parse_sign_hash_tx(input: *const u8, len: u16) -> u32 
 mod tests {
     use std::vec::Vec;
 
+    use bolos::crypto::bip32::BIP32Path;
     use serial_test::file_serial;
 
     use super::*;
+    use crate::ffi::{
+        _parser_read,
+        context::{parse_tx_t, parser_context_t, Instruction},
+    };
 
     /// m/44'/9000'/0' followed by `hash`, as INS_SIGN_HASH FIRST_MESSAGE sends it
     fn sign_hash_request(hash: &[u8; 32]) -> Vec<u8> {
@@ -163,5 +171,57 @@ mod tests {
         unsafe { _clean_up_hash() };
         assert_eq!(get_hash().0, ZxError::NoData as u16);
         assert_eq!(unsafe { _approve_sign_hash() }, ZxError::NoData as u16);
+    }
+
+    const ROOT: [u32; 3] = [0x8000_002c, 0x8000_2328, 0x8000_0000];
+
+    fn hash_request(hash_len: usize) -> Vec<u8> {
+        let mut data = BIP32Path::<3>::new(ROOT.iter().copied())
+            .unwrap()
+            .serialize();
+        data.extend(core::iter::repeat_n(0x42, hash_len));
+        data
+    }
+
+    // What C sends for `80 04 01`: tx_avax_parse_hash -> _parser_read with
+    // the SignAvaxHash instruction.
+    fn parser_read_hash(data: &[u8]) -> u32 {
+        let ctx = parser_context_t {
+            buffer: data.as_ptr(),
+            buffer_len: data.len() as u16,
+            offset: 0,
+            ins: Instruction::SignAvaxHash as u8,
+            tx_obj: parse_tx_t {
+                state: core::ptr::null_mut(),
+                len: 0,
+            },
+        };
+        unsafe { _parser_read(&ctx) }
+    }
+
+    // A FIRST_MESSAGE that fails to parse on the path the device runs used to
+    // leave the previous (PATH, HASH) session live, so a following suffix
+    // APDU still signed the earlier hash.
+    #[test]
+    #[cfg_attr(not(miri), file_serial(path))]
+    fn failed_first_message_ends_earlier_session() {
+        let suffix = BIP32Path::<2>::new([0u32, 0].into_iter())
+            .unwrap()
+            .serialize();
+
+        assert_eq!(
+            parser_read_hash(&hash_request(Sign::SIGN_HASH_SIZE)),
+            ParserError::ParserOk as u32
+        );
+        assert!(Sign::get_hash().is_ok());
+        assert!(Sign::get_signing_info(&suffix).is_ok());
+
+        // same root, hash one byte short
+        assert_ne!(
+            parser_read_hash(&hash_request(Sign::SIGN_HASH_SIZE - 1)),
+            ParserError::ParserOk as u32
+        );
+        assert!(Sign::get_hash().is_err());
+        assert!(Sign::get_signing_info(&suffix).is_err());
     }
 }
