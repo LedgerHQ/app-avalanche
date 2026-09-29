@@ -20,6 +20,7 @@
 
 #include "apdu_codes.h"
 #include "app_main.h"
+#include "app_mode.h"
 #include "coin.h"
 #include "crypto.h"
 #include "cx.h"
@@ -29,6 +30,7 @@
 
 extern uint16_t action_addrResponseLen;
 extern uint16_t action_txResponseLen;
+extern uint16_t G_error_message_offset;
 
 // Address-review replies are staged in a copy taken when the review starts.
 // The reply sent on approval, and the ed25519 address screen, are read from
@@ -44,7 +46,13 @@ extern uint16_t action_txResponseLen;
 #define ACTION_ADDR_REPLY_MAX 200
 extern uint8_t action_addr_staged_reply[ACTION_ADDR_REPLY_MAX];
 extern uint16_t action_addr_staged_len;
-extern uint16_t G_error_message_offset;
+
+// Every terminal callback below ends its review here. It drops zxlib's
+// blindsign_required flag, which nothing else resets: once set by a blind
+// review (or by enabling the setting), every later review showed the
+// blind-signing warning, clear-signed ones included. Flows that are blind set
+// it again while parsing, through app_mode_blindsign().
+__Z_INLINE void review_finish(void) { app_mode_skip_blindsign_ui(); }
 
 __Z_INLINE void clean_up_hash_globals() { _clean_up_hash(); }
 
@@ -161,6 +169,7 @@ __Z_INLINE void app_sign(uint16_t offset) {
 
 __Z_INLINE void app_sign_tx() {
     zemu_log_stack("app_sign_tx");
+    review_finish();
 
     // needs to remove the change_path list
     const uint8_t *data = tx_get_buffer();
@@ -181,6 +190,7 @@ __Z_INLINE void app_sign_tx() {
 
 __Z_INLINE void app_sign_msg() {
     zemu_log_stack("app_sign");
+    review_finish();
 
     // no change paths list at the begining
     app_sign(0);
@@ -189,6 +199,7 @@ __Z_INLINE void app_sign_msg() {
 // no change paths list at the begining
 __Z_INLINE void app_sign_hash_review() {
     zemu_log_stack("app_sign_hash_review");
+    review_finish();
 
     // The hash was stored when the request was parsed, so the review could
     // show it; only the user's approval here makes it signable.
@@ -206,6 +217,8 @@ __Z_INLINE void app_sign_hash_review() {
 }
 
 __Z_INLINE void app_reject() {
+    review_finish();
+
     // Drop any path/hash the sign-hash flow stored while preparing this
     // review. That flow records them when the request is parsed, before the
     // user answers, so releasing them here is what makes a following
@@ -243,11 +256,18 @@ __Z_INLINE void action_reply_staged_addr() {
     io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, action_addr_staged_len + 2);
 }
 
-__Z_INLINE void app_reply_address() { action_reply_staged_addr(); }
+__Z_INLINE void app_reply_address() {
+    review_finish();
+    action_reply_staged_addr();
+}
 
-__Z_INLINE void wallet_reply() { action_reply_staged_addr(); }
+__Z_INLINE void wallet_reply() {
+    review_finish();
+    action_reply_staged_addr();
+}
 
 __Z_INLINE void app_reply_error() {
+    review_finish();
     // Use the stored offset to place the error code after the error message
     set_code(G_io_apdu_buffer, G_error_message_offset, APDU_CODE_DATA_INVALID);
     io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, G_error_message_offset + 2);
@@ -255,6 +275,7 @@ __Z_INLINE void app_reply_error() {
 
 __Z_INLINE void app_sign_eth() {
     zemu_log_stack("app_sign_eth");
+    review_finish();
 
     uint16_t ret = _accept_eth_tx(&action_txResponseLen, G_io_apdu_buffer, IO_APDU_BUFFER_SIZE);
 

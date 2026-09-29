@@ -283,6 +283,9 @@ pub unsafe extern "C" fn _parser_read(ctx: *const parser_context_t) -> u32 {
         }
 
         Instruction::SignAvaxHash => {
+            // parse_hash refuses a 44'/60' root unless blind signing is on
+            // (BlindSignNotEnabled, which C answers with the blind-signing
+            // error screen); a 44'/9000' root needs no setting.
             if let Err(e) = SignHash::parse_hash(data) {
                 // This is the device's FIRST_MESSAGE path. A request that
                 // fails to parse starts no session, and must not leave an
@@ -366,7 +369,7 @@ unsafe fn num_items_avax(ctx: *const parser_context_t, num_items: &mut u8) -> u3
         }
 
         Instruction::SignAvaxHash => {
-            *num_items = 1;
+            *num_items = SignUI::NUM_ITEMS;
             ParserError::ParserOk as u32
         }
 
@@ -487,10 +490,9 @@ unsafe fn get_avax_item(
                 return ParserError::NoData as u32;
             }
 
-            let Ok(hash) = SignHash::get_hash() else {
+            let Ok(mut ui) = SignUI::from_session() else {
                 return ParserError::NoData as _;
             };
-            let mut ui = SignUI::new(*hash);
             render_result(
                 zemu_sys::Viewable::render_item(&mut ui, display_idx, key, value, page_idx),
                 page_count,

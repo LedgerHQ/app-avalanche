@@ -123,7 +123,7 @@ mod tests {
 
     use super::*;
     use crate::ffi::{
-        _parser_read,
+        _getItem, _getNumItems, _parser_read,
         context::{parse_tx_t, parser_context_t, Instruction},
     };
 
@@ -175,28 +175,153 @@ mod tests {
 
     const ROOT: [u32; 3] = [0x8000_002c, 0x8000_2328, 0x8000_0000];
 
-    fn hash_request(hash_len: usize) -> Vec<u8> {
-        let mut data = BIP32Path::<3>::new(ROOT.iter().copied())
+    fn hash_request_with_root(root: &[u32], hash_len: usize) -> Vec<u8> {
+        let mut data = BIP32Path::<3>::new(root.iter().copied())
             .unwrap()
             .serialize();
         data.extend(core::iter::repeat_n(0x42, hash_len));
         data
     }
 
-    // What C sends for `80 04 01`: tx_avax_parse_hash -> _parser_read with
-    // the SignAvaxHash instruction.
-    fn parser_read_hash(data: &[u8]) -> u32 {
-        let ctx = parser_context_t {
+    fn hash_request(hash_len: usize) -> Vec<u8> {
+        hash_request_with_root(&ROOT, hash_len)
+    }
+
+    fn hash_ctx(data: &[u8], state: *mut u8) -> parser_context_t {
+        parser_context_t {
             buffer: data.as_ptr(),
             buffer_len: data.len() as u16,
             offset: 0,
             ins: Instruction::SignAvaxHash as u8,
-            tx_obj: parse_tx_t {
-                state: core::ptr::null_mut(),
-                len: 0,
-            },
-        };
+            tx_obj: parse_tx_t { state, len: 0 },
+        }
+    }
+
+    // What C sends for `80 04 01`: tx_avax_parse_hash -> _parser_read with
+    // the SignAvaxHash instruction.
+    fn parser_read_hash(data: &[u8]) -> u32 {
+        let ctx = hash_ctx(data, core::ptr::null_mut());
         unsafe { _parser_read(&ctx) }
+    }
+
+    fn review_items(data: &[u8]) -> Vec<(std::string::String, std::string::String)> {
+        // C allocates the state before parsing; the sign-hash arms only check
+        // that it is there.
+        let mut state = [0u8; 8];
+        let ctx = hash_ctx(data, state.as_mut_ptr());
+        assert_eq!(unsafe { _parser_read(&ctx) }, ParserError::ParserOk as u32);
+
+        let mut num_items = 0;
+        assert_eq!(
+            unsafe { _getNumItems(&ctx, &mut num_items) },
+            ParserError::ParserOk as u32
+        );
+
+        (0..num_items)
+            .map(|i| {
+                let mut key = [0u8; 64];
+                let mut value = [0u8; 128];
+                let mut pages = 0;
+                let rc = unsafe {
+                    _getItem(
+                        &ctx,
+                        i,
+                        key.as_mut_ptr().cast(),
+                        key.len() as u16,
+                        value.as_mut_ptr().cast(),
+                        value.len() as u16,
+                        0,
+                        &mut pages,
+                    )
+                };
+                assert_eq!(rc, ParserError::ParserOk as u32, "item {i}");
+                let text = |b: &[u8]| {
+                    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+                    std::string::String::from_utf8(b[..end].to_vec()).unwrap()
+                };
+                (text(&key), text(&value))
+            })
+            .collect()
+    }
+
+    // The review used to show only "Hash", nothing about which keys would
+    // sign it: the root path, and with it the coin type, is now shown too.
+    #[test]
+    #[cfg_attr(not(miri), file_serial(path))]
+    fn review_shows_root_path_and_hash() {
+        let items = review_items(&hash_request(Sign::SIGN_HASH_SIZE));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0], ("Path".into(), "m/44'/9000'/0'".into()));
+        assert_eq!(items[1].0, "Hash: ");
+        assert_eq!(items[1].1, "42".repeat(Sign::SIGN_HASH_SIZE));
+
+        let items = review_items(&hash_request_with_root(&ETH_ROOT, Sign::SIGN_HASH_SIZE));
+        assert_eq!(items[0], ("Path".into(), "m/44'/60'/0'".into()));
+
+        _ = crate::handlers::avax::sign_hash::cleanup_globals();
+    }
+
+    const ETH_ROOT: [u32; 3] = [0x8000_002c, 0x8000_003c, 0x8000_0000];
+
+    // Signing a hash under the 44'/60' root signs with the user's EVM keys,
+    // so it is blind signing: refused unless the setting is on, and it starts
+    // no session. The 44'/9000' root keeps working without the setting, with
+    // the same review.
+    #[test]
+    #[cfg_attr(not(miri), file_serial(path))]
+    fn only_the_evm_root_needs_blind_signing() {
+        let suffix = BIP32Path::<2>::new([0u32, 0].into_iter())
+            .unwrap()
+            .serialize();
+        let eth_request = hash_request_with_root(&ETH_ROOT, Sign::SIGN_HASH_SIZE);
+
+        crate::utils::set_blind_sign_for_test(false);
+
+        // an earlier session is ended by the refused request
+        assert_eq!(
+            parser_read_hash(&hash_request(Sign::SIGN_HASH_SIZE)),
+            ParserError::ParserOk as u32
+        );
+        let refused = parser_read_hash(&eth_request);
+        let refused_ffi =
+            unsafe { _parse_sign_hash_tx(eth_request.as_ptr(), eth_request.len() as u16) };
+        let avax_items = review_items(&hash_request(Sign::SIGN_HASH_SIZE));
+
+        crate::utils::set_blind_sign_for_test(true);
+
+        assert_eq!(refused, ParserError::BlindSignNotEnabled as u32);
+        assert_eq!(refused_ffi, ParserError::BlindSignNotEnabled as u32);
+        assert_eq!(avax_items.len(), 2);
+        assert_eq!(avax_items[0], ("Path".into(), "m/44'/9000'/0'".into()));
+        assert_eq!(avax_items[1].1, "42".repeat(Sign::SIGN_HASH_SIZE));
+
+        // with the setting on, the EVM root is accepted
+        assert_eq!(parser_read_hash(&eth_request), ParserError::ParserOk as u32);
+        assert!(Sign::get_signing_info(&suffix).is_ok());
+
+        _ = crate::handlers::avax::sign_hash::cleanup_globals();
+    }
+
+    #[test]
+    #[cfg_attr(not(miri), file_serial(path))]
+    fn a_refused_evm_root_ends_the_earlier_session() {
+        let suffix = BIP32Path::<2>::new([0u32, 0].into_iter())
+            .unwrap()
+            .serialize();
+
+        assert_eq!(
+            parser_read_hash(&hash_request(Sign::SIGN_HASH_SIZE)),
+            ParserError::ParserOk as u32
+        );
+        assert!(Sign::get_signing_info(&suffix).is_ok());
+
+        crate::utils::set_blind_sign_for_test(false);
+        let refused = parser_read_hash(&hash_request_with_root(&ETH_ROOT, Sign::SIGN_HASH_SIZE));
+        crate::utils::set_blind_sign_for_test(true);
+
+        assert_eq!(refused, ParserError::BlindSignNotEnabled as u32);
+        assert!(Sign::get_hash().is_err());
+        assert!(Sign::get_signing_info(&suffix).is_err());
     }
 
     // A FIRST_MESSAGE that fails to parse on the path the device runs used to

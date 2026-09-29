@@ -18,6 +18,7 @@
 #include <app_mode.h>
 #include <os.h>
 #include <os_io_seproxyhal.h>
+#include <stdio.h>
 #include <string.h>
 #include <ux.h>
 
@@ -251,6 +252,19 @@ __Z_INLINE void handleSignAvaxTx(volatile uint32_t *flags, volatile uint32_t *tx
     *flags |= IO_ASYNCH_REPLY;
 }
 
+// Sign-hash review items. zxlib asks for item -1 (0xFF) to title the review:
+// on Nano for REVIEW_GROUP_TXN, on NBGL for every review.
+static zxerr_t sign_hash_getItem(int8_t displayIdx, char *outKey, uint16_t outKeyLen, char *outVal, uint16_t outValLen,
+                                 uint8_t pageIdx, uint8_t *pageCount) {
+    if (displayIdx == -1) {
+        snprintf(outKey, outKeyLen, "Sign hash");
+        snprintf(outVal, outValLen, " ");
+        *pageCount = 1;
+        return zxerr_ok;
+    }
+    return tx_getItem(displayIdx, outKey, outKeyLen, outVal, outValLen, pageIdx, pageCount);
+}
+
 __Z_INLINE void handleSignAvaxHash(volatile uint32_t *flags, volatile uint32_t *tx, uint32_t rx) {
     zemu_log("handleSignAvaxHash\n");
 
@@ -271,6 +285,11 @@ __Z_INLINE void handleSignAvaxHash(volatile uint32_t *flags, volatile uint32_t *
         // that fails anywhere below (length, parse) cannot leave the previous
         // (PATH, HASH) live for the next suffix APDU.
         clean_up_hash_globals();
+
+        // Start with zxlib's blind-signing warning disarmed: only a request
+        // that needs blind signing arms it again, while parsing.
+        app_mode_skip_blindsign_ui();
+
         tx_initialize();
         tx_reset();
 
@@ -280,19 +299,35 @@ __Z_INLINE void handleSignAvaxHash(volatile uint32_t *flags, volatile uint32_t *
             THROW(APDU_CODE_OUTPUT_BUFFER_TOO_SMALL);
         }
 
-        const char *error_msg = tx_avax_parse_hash();
+        // The device cannot tell what the 32 bytes are the hash of. Under the
+        // 44'/60' root they can be any EVM transaction or message signed with
+        // the user's Ethereum key, so the parser refuses that root unless the
+        // user enabled blind signing (answered here with the blind-signing
+        // error screen, as the EVM flow does), and checking the setting arms
+        // zxlib's blind-signing warning for the review. The 44'/9000' root
+        // needs no setting and opens no warning.
+        const parser_error_t err = tx_avax_parse_hash();
         CHECK_APP_CANARY()
 
-        if (error_msg != NULL) {
+        if (err != parser_ok) {
+            const char *error_msg = tx_err_msg_from_code(err);
             zemu_log(error_msg);
             const int error_msg_length = strnlen(error_msg, sizeof(G_io_apdu_buffer));
-            memcpy(G_io_apdu_buffer, error_msg, error_msg_length);
+            MEMCPY(G_io_apdu_buffer, error_msg, error_msg_length);
             *tx += (error_msg_length);
+            if (err == parser_blind_sign_not_enabled) {
+                // Store the error message offset for app_reply_error
+                G_error_message_offset = error_msg_length;
+                *flags |= IO_ASYNCH_REPLY;
+                view_blindsign_error_show();
+            }
             THROW(APDU_CODE_DATA_INVALID);
         }
 
-        view_review_init(tx_getItem, tx_getNumItems, app_sign_hash_review);
-        view_review_show(REVIEW_TXN);
+        // REVIEW_GROUP_TXN is REVIEW_TXN with a title from item -1, so the
+        // review opens with "Sign hash" instead of a generic transaction title.
+        view_review_init(sign_hash_getItem, tx_getNumItems, app_sign_hash_review);
+        view_review_show(REVIEW_GROUP_TXN);
     }
 
     *flags |= IO_ASYNCH_REPLY;
