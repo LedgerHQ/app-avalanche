@@ -44,32 +44,6 @@ static bool tx_initialized = false;
 // Global variable to store error message offset for custom error display
 uint16_t G_error_message_offset = 0;
 
-bool is_eth_path(uint32_t rx, uint32_t offset) {
-    uint32_t path_len = *(G_io_apdu_buffer + offset);
-
-    if (path_len > MAX_BIP32_PATH || path_len < 1) {
-        THROW(APDU_CODE_WRONG_LENGTH);
-    }
-
-    if ((rx - offset - 1) < sizeof(uint32_t) * path_len) {
-        THROW(APDU_CODE_WRONG_LENGTH);
-    }
-
-    // first byte at OFFSET_DATA is the path len, so we skip this
-    uint8_t *path_data = G_io_apdu_buffer + offset + 1;
-    uint32_t ethPath[HDPATH_LEN_DEFAULT] = {0};
-
-    // hw-app-eth serializes path as BE numbers
-    for (uint8_t i = 0; i < path_len; i++) {
-        ethPath[i] = U4BE(path_data, 0);
-        path_data += sizeof(uint32_t);
-    }
-
-    const bool mainnet = ethPath[0] == HDPATH_ETH_0_DEFAULT && ethPath[1] == HDPATH_ETH_1_DEFAULT;
-
-    return mainnet;
-}
-
 void extractHDPath(uint32_t rx, uint32_t offset) {
     tx_initialized = false;
 
