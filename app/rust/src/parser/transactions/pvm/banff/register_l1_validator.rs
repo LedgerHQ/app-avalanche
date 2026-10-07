@@ -120,6 +120,14 @@ impl<'b> FromBytes<'b> for RegisterL1ValidatorTx<'b> {
 }
 
 impl<'b> RegisterL1ValidatorTx<'b> {
+    /// The item index of the Fee screen in render_item: right after the
+    /// base outputs, which start at item 9. Transaction replaces that
+    /// screen where the network's AVAX asset id is not known.
+    pub fn fee_item(&self) -> Result<u8, ViewError> {
+        9u8.checked_add(self.base_tx.base_outputs_num_items()?)
+            .ok_or(ViewError::Unknown)
+    }
+
     pub fn disable_output_if(&mut self, address: &[u8]) {
         self.base_tx.disable_output_if(address);
     }

@@ -169,6 +169,14 @@ impl<'b> FromBytes<'b> for TransformSubnetTx<'b> {
 }
 
 impl TransformSubnetTx<'_> {
+    /// The item index of the Fee screen in render_item: it follows the
+    /// header, subnet id, asset id and base outputs. Transaction replaces
+    /// that screen where the network's AVAX asset id is not known.
+    pub fn fee_item(&self) -> Result<u8, ViewError> {
+        3u8.checked_add(self.base_tx.base_outputs_num_items()?)
+            .ok_or(ViewError::Unknown)
+    }
+
     pub fn disable_output_if(&mut self, address: &[u8]) {
         self.base_tx.disable_output_if(address);
     }
