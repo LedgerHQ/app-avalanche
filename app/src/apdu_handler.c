@@ -367,10 +367,6 @@ __Z_INLINE void handle_getversion(__Z_UNUSED volatile uint32_t *flags, volatile 
     THROW(APDU_CODE_OK);
 }
 
-#if defined(APP_TESTING)
-void handleTest(volatile uint32_t *flags, volatile uint32_t *tx, uint32_t rx) { THROW(APDU_CODE_OK); }
-#endif
-
 // Handles APDU command related to avalanche transactions, message, addresses
 // and keys.
 __Z_INLINE void avax_dispatch(volatile uint32_t *flags, volatile uint32_t *tx, uint32_t rx) {
@@ -697,27 +693,20 @@ void handleApdu(volatile uint32_t *flags, volatile uint32_t *tx, uint32_t rx) {
 
             ZEMU_LOGF(50, "CLA: %x\n", G_io_apdu_buffer[OFFSET_CLA]);
 
-            // redicerc this apdu to be dispatched by our avalanche dispatcher,
+            // redirect this apdu to be dispatched by our avalanche dispatcher,
             // otherwise use ethereum dispatcher.
+            //
+            // A dispatcher that returns normally (a review left on screen, a
+            // reply already sent) must fall through to FINALLY/END_TRY, which
+            // restores the previous exception context. Returning out of the
+            // TRY would leave this stack frame's context installed, and the
+            // next THROW would longjmp into a dead frame.
             if (G_io_apdu_buffer[OFFSET_CLA] == AVX_CLA) {
-                return avax_dispatch(flags, tx, rx);
-            }
-            if (G_io_apdu_buffer[OFFSET_CLA] == ETH_CLA) {
-                return eth_dispatch(flags, tx, rx);
-            }
-            THROW(APDU_CODE_CLA_NOT_SUPPORTED);
-
-            // Process non-avax instruction
-            switch (G_io_apdu_buffer[OFFSET_INS]) {
-#if defined(APP_TESTING)
-                case INS_TEST: {
-                    handleTest(flags, tx, rx);
-                    THROW(APDU_CODE_OK);
-                    break;
-                }
-#endif
-                default:
-                    THROW(APDU_CODE_INS_NOT_SUPPORTED);
+                avax_dispatch(flags, tx, rx);
+            } else if (G_io_apdu_buffer[OFFSET_CLA] == ETH_CLA) {
+                eth_dispatch(flags, tx, rx);
+            } else {
+                THROW(APDU_CODE_CLA_NOT_SUPPORTED);
             }
         }
         CATCH(EXCEPTION_IO_RESET) { THROW(EXCEPTION_IO_RESET); }
