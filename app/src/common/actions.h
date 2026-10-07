@@ -29,6 +29,21 @@
 
 extern uint16_t action_addrResponseLen;
 extern uint16_t action_txResponseLen;
+
+// Address-review replies are staged in a copy taken when the review starts.
+// The reply sent on approval, and the ed25519 address screen, are read from
+// that copy, never from G_io_apdu_buffer: the app keeps handling APDUs while a
+// review is up, and each one is written into that buffer (and may change
+// action_addrResponseLen), so anything left there can be replaced behind the
+// screen the user is verifying. The copy has its own buffer and length, written
+// only when an address review starts, so no other request can reach it.
+//
+// Largest reply: AVAX secp256k1, 1 + 65 (public key) + 20 (key hash) + 114
+// (AddrUI::MAX_ADDR_SIZE: chain ID in CB58, '-', bech32 address) = 200. ETH
+// with chain code (139), xpub (98), ed25519 (70) and wallet id (6) are smaller.
+#define ACTION_ADDR_REPLY_MAX 200
+extern uint8_t action_addr_staged_reply[ACTION_ADDR_REPLY_MAX];
+extern uint16_t action_addr_staged_len;
 extern uint16_t G_error_message_offset;
 
 __Z_INLINE void clean_up_hash_globals() { _clean_up_hash(); }
@@ -209,15 +224,28 @@ __Z_INLINE void app_reject() {
     io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, 2);
 }
 
-__Z_INLINE void app_reply_address() {
-    set_code(G_io_apdu_buffer, action_addrResponseLen, APDU_CODE_OK);
-    io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, action_addrResponseLen + 2);
+// Stage the reply the fill step left in G_io_apdu_buffer, before its review
+// is shown. Throws when it does not fit, so the review never starts.
+__Z_INLINE void action_stage_addr_reply(volatile uint32_t *tx) {
+    if (action_addrResponseLen > sizeof(action_addr_staged_reply)) {
+        action_addrResponseLen = 0;
+        *tx = 0;
+        THROW(APDU_CODE_OUTPUT_BUFFER_TOO_SMALL);
+    }
+    MEMZERO(action_addr_staged_reply, sizeof(action_addr_staged_reply));
+    MEMCPY(action_addr_staged_reply, G_io_apdu_buffer, action_addrResponseLen);
+    action_addr_staged_len = action_addrResponseLen;
 }
 
-__Z_INLINE void wallet_reply() {
-    set_code(G_io_apdu_buffer, action_addrResponseLen, APDU_CODE_OK);
-    io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, action_addrResponseLen + 2);
+__Z_INLINE void action_reply_staged_addr() {
+    MEMCPY(G_io_apdu_buffer, action_addr_staged_reply, action_addr_staged_len);
+    set_code(G_io_apdu_buffer, action_addr_staged_len, APDU_CODE_OK);
+    io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, action_addr_staged_len + 2);
 }
+
+__Z_INLINE void app_reply_address() { action_reply_staged_addr(); }
+
+__Z_INLINE void wallet_reply() { action_reply_staged_addr(); }
 
 __Z_INLINE void app_reply_error() {
     // Use the stored offset to place the error code after the error message

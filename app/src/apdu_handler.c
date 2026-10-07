@@ -161,8 +161,10 @@ __Z_INLINE void handleGetAddr(volatile uint32_t *flags, volatile uint32_t *tx, u
     }
 
     if (requireConfirmation) {
+        action_stage_addr_reply(tx);
         switch (curve_type) {
             case CURVE_ED25519:
+                addr_stage_ed25519_review();
                 view_review_init(addr_getItemEd25519, addr_getNumItemsEd25519, app_reply_address);
                 break;
             case CURVE_SECP256K1:
@@ -191,6 +193,7 @@ __Z_INLINE void handleGetXAddr(volatile uint32_t *flags, volatile uint32_t *tx, 
         THROW(APDU_CODE_DATA_INVALID);
     }
     if (requireConfirmation) {
+        action_stage_addr_reply(tx);
         view_review_init(xaddr_getItem, xaddr_getNumItems, app_reply_address);
         view_review_show(REVIEW_ADDRESS);
         *flags |= IO_ASYNCH_REPLY;
@@ -212,6 +215,7 @@ __Z_INLINE void handleGetWalletId(volatile uint32_t *flags, volatile uint32_t *t
         THROW(APDU_CODE_DATA_INVALID);
     }
     if (requireConfirmation) {
+        action_stage_addr_reply(tx);
         view_review_init(wallet_getItem, wallet_getNumItems, wallet_reply);
         view_review_show(REVIEW_ADDRESS);
         *flags |= IO_ASYNCH_REPLY;
@@ -507,6 +511,7 @@ __Z_INLINE void handleGetAddrEth(volatile uint32_t *flags, volatile uint32_t *tx
     action_addrResponseLen = *tx;
 
     if (requireConfirmation) {
+        action_stage_addr_reply(tx);
         view_review_init(tx_getItem, tx_getNumItems, app_reply_address);
         view_review_show(REVIEW_ADDRESS);
         *flags |= IO_ASYNCH_REPLY;
