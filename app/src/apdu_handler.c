@@ -40,6 +40,17 @@
 #include "handler.h"
 #endif
 
+// Same list the app Makefile refuses, checked again here so DEFINES added
+// after that check or passed through CFLAGS cannot slip past it: these disable
+// app-ethereum's signature checks or trust its test keys, letting the host
+// choose what the device shows.
+#if defined(HAVE_BYPASS_SIGNATURES) || defined(HAVE_ALLOW_DATA) || defined(HAVE_CAL_TEST_KEY) ||                      \
+    defined(HAVE_CAL_STAGING_KEY) || defined(HAVE_NFT_TEST_KEY) || defined(HAVE_NFT_STAGING_KEY) ||                   \
+    defined(HAVE_SET_PLUGIN_TEST_KEY) || defined(HAVE_DOMAIN_NAME_TEST_KEY) || defined(HAVE_TRUSTED_NAME_TEST_KEY) || \
+    defined(HAVE_CHALLENGE_NO_CHECK) || defined(HAVE_EIP7702_WHITELIST_TEST)
+#error "Signature bypass or test keys enabled: never build the app with them"
+#endif
+
 static bool tx_initialized = false;
 
 // Global variable to store error message offset for custom error display
