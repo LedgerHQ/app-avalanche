@@ -68,14 +68,30 @@ impl DisplayableItem for ChainId<'_> {
         message: &mut [u8],
         page: u8,
     ) -> Result<u8, ViewError> {
-        use bolos::hash::{Hasher, Sha256};
         use bolos::{pic_str, PIC};
 
         if item_n != 0 {
             return Err(ViewError::NoData);
         }
-        let label = pic_str!(b"Chain ID");
-        title[..label.len()].copy_from_slice(label);
+        self.render_with_label(pic_str!(b"Chain ID"), title, message, page)
+    }
+}
+
+impl ChainId<'_> {
+    /// The chain ID in CB58 under `label`.
+    pub fn render_with_label(
+        &self,
+        label: &[u8],
+        title: &mut [u8],
+        message: &mut [u8],
+        page: u8,
+    ) -> Result<u8, ViewError> {
+        use bolos::hash::{Hasher, Sha256};
+
+        title
+            .get_mut(..label.len())
+            .ok_or(ViewError::Unknown)?
+            .copy_from_slice(label);
 
         // CB58, as avalanchego and the explorers print blockchain IDs
         // (ids.ID.String()), rather than 64 hex digits nothing else shows.
