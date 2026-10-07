@@ -282,7 +282,7 @@ __Z_INLINE void handleSignAvaxHash(volatile uint32_t *flags, volatile uint32_t *
     uint8_t curve_type = G_io_apdu_buffer[OFFSET_P2];
 
     if (G_io_apdu_buffer[OFFSET_P1] != FIRST_MESSAGE) {
-        app_sign_hash(curve_type);
+        app_sign_hash(curve_type, rx);
     } else {
         // this is the sign_hash transaction
         // we received in one go the root path
@@ -683,6 +683,15 @@ void handleApdu(volatile uint32_t *flags, volatile uint32_t *tx, uint32_t rx) {
     BEGIN_TRY {
         TRY {
             if (rx < APDU_MIN_LENGTH) {
+                THROW(APDU_CODE_WRONG_LENGTH);
+            }
+
+            // G_io_apdu_buffer is reused across APDUs, so bytes past rx belong
+            // to earlier requests and replies. Lc must account for exactly
+            // the bytes received, so that no handler that sizes its payload
+            // from Lc reads that stale tail. Every host frames APDUs this way
+            // (header, Lc, then Lc bytes of data).
+            if (rx - OFFSET_DATA != G_io_apdu_buffer[OFFSET_DATA_LEN]) {
                 THROW(APDU_CODE_WRONG_LENGTH);
             }
 

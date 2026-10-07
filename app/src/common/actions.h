@@ -35,7 +35,7 @@ __Z_INLINE void clean_up_hash_globals() { _clean_up_hash(); }
 
 __Z_INLINE void clean_up_eth_globals() { _clean_up_eth(); }
 
-__Z_INLINE void app_sign_hash(uint8_t curve_type) {
+__Z_INLINE void app_sign_hash(uint8_t curve_type, uint32_t rx) {
     zemu_log("app_sign_hash\n");
 
     // The signature is written over G_io_apdu_buffer, so read P1 first.
@@ -62,9 +62,22 @@ __Z_INLINE void app_sign_hash(uint8_t curve_type) {
         return;
     }
 
+    // The path suffix is read from the APDU buffer, which still holds the
+    // bytes of earlier APDUs past what this one carried. Only read what was
+    // received: the APDU must hold its path length byte, Lc must match the
+    // bytes received, and the path must fill them exactly.
+    if (rx < OFFSET_DATA + 1 || (rx - OFFSET_DATA) != G_io_apdu_buffer[OFFSET_DATA_LEN] ||
+        (rx - OFFSET_DATA) != 1 + (uint32_t)G_io_apdu_buffer[OFFSET_DATA] * sizeof(uint32_t)) {
+        zemu_log("Wrong path suffix length\n");
+        clean_up_hash_globals();
+        set_code(G_io_apdu_buffer, 0, APDU_CODE_WRONG_LENGTH);
+        io_exchange(CHANNEL_APDU | IO_RETURN_AFTER_TX, 2);
+        return;
+    }
+
     // Do a partial parsing of the received path suffix
     uint8_t path_len = G_io_apdu_buffer[OFFSET_DATA];
-    uint8_t len_bytes = (path_len * sizeof(uint32_t)) + 1;
+    uint8_t len_bytes = (uint8_t)(rx - OFFSET_DATA);
 
     {
         char data[100];
