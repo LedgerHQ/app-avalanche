@@ -960,6 +960,61 @@ mod tests {
         assert!(!pages.iter().any(|p| p.contains("ERC-721")), "{pages:#?}");
     }
 
+    // V-031: an allow-listed token is labelled only on the chain it is
+    // listed for, C-Chain mainnet, whatever the transaction type (a legacy
+    // transaction carries its chain ID after the data).
+    #[test]
+    #[cfg(feature = "erc20")]
+    #[serial_test::file_serial(path)]
+    fn erc20_token_label_only_on_c_chain_mainnet() {
+        const USDC: [u8; 20] = [
+            0xB9, 0x7E, 0xF9, 0xEF, 0x87, 0x34, 0xC7, 0x19, 0x04, 0xD8, 0x00, 0x2F, 0x8B, 0x6B,
+            0xC6, 0x6D, 0xD9, 0xC4, 0x8A, 0x6E,
+        ];
+
+        // transfer(RECIPIENT, 1 USDC)
+        let mut data = hex::decode("a9059cbb").unwrap();
+        data.extend_from_slice(&[0; 12]);
+        data.extend_from_slice(&RECIPIENT);
+        data.extend_from_slice(&[0; 29]);
+        data.extend_from_slice(&[0x0f, 0x42, 0x40]);
+
+        for flavour in FLAVOURS {
+            let tx = |id: u64| match flavour {
+                "legacy" => legacy_tx(id, &USDC, 0, &data),
+                "eip2930" => eip2930_tx(id, &USDC, 0, &data),
+                _ => eip1559_tx(id, &USDC, 0, &data),
+            };
+
+            let pages = render_all(tx(AVAX_C_CHAIN_MAINNET_ID));
+            assert!(
+                page(&pages, "Amount", "1.000000 USDC"),
+                "{flavour}: {pages:#?}"
+            );
+
+            for id in [AVAX_C_CHAIN_FUJI_ID, AVAX_C_CHAIN_LOCAL_ID, 2] {
+                let pages = render_all(tx(id));
+                assert!(
+                    page(&pages, "Amount", "1000000"),
+                    "{flavour} on {id}: {pages:#?}"
+                );
+                assert!(
+                    !pages.iter().any(|p| p.contains("USDC")),
+                    "{flavour} on {id}: {pages:#?}"
+                );
+                // the contract the raw amount belongs to is shown
+                assert!(
+                    page(
+                        &pages,
+                        "Contract",
+                        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+                    ),
+                    "{flavour} on {id}: {pages:#?}"
+                );
+            }
+        }
+    }
+
     fn erc721_call(selector: &str, token_id: u64, tail: &[u8]) -> Vec<u8> {
         let mut data = hex::decode(selector).unwrap();
         data.extend_from_slice(&[0; 12]);

@@ -25,7 +25,10 @@ use crate::{
         eth::{u256, BorrowedU256},
         handle_ui_message,
     },
-    parser::{Address, DisplayableItem, FromBytes, ParserError, ADDRESS_LEN, ETH_ARG_LEN},
+    parser::{
+        coreth::native::bytes_to_u64, Address, DisplayableItem, FromBytes, ParserError,
+        ADDRESS_LEN, AVAX_C_CHAIN_MAINNET_ID, ETH_ARG_LEN,
+    },
 };
 
 /// Represents a ERC20-like contract call
@@ -207,6 +210,11 @@ impl ERC20__Type {
 
 impl<'b> ERC20<'b> {
     /// Whether `contract_address` is one of the allow-listed ERC-20 tokens
+    /// on any chain.
+    ///
+    /// Only used to keep host NFT info from decoding such a contract as an
+    /// ERC-721 collection; whether its amounts are labelled also depends on
+    /// the chain (see [`ERC20::render_item_on_chain`]).
     pub fn is_known_token(contract_address: &Address) -> bool {
         get_token_info(contract_address.raw_address()).is_some()
     }
@@ -291,6 +299,7 @@ impl<'b> ERC20<'b> {
 
     fn render_transfer(
         &self,
+        chain_id: &[u8],
         item_n: u8,
         title: &mut [u8],
         message: &mut [u8],
@@ -317,7 +326,7 @@ impl<'b> ERC20<'b> {
                 let label = pic_str!(b"Amount");
                 title[..label.len()].copy_from_slice(label);
 
-                format_token_amount(value, contract_address, message, page)
+                format_token_amount(value, contract_address, chain_id, message, page)
             }
             _ => Err(ViewError::NoData),
         }
@@ -325,6 +334,7 @@ impl<'b> ERC20<'b> {
 
     fn render_transfer_from(
         &self,
+        chain_id: &[u8],
         item_n: u8,
         title: &mut [u8],
         message: &mut [u8],
@@ -359,7 +369,7 @@ impl<'b> ERC20<'b> {
                 let label = pic_str!(b"Amount");
                 title[..label.len()].copy_from_slice(label);
 
-                format_token_amount(value, contract_address, message, page)
+                format_token_amount(value, contract_address, chain_id, message, page)
             }
             _ => Err(ViewError::NoData),
         }
@@ -367,6 +377,7 @@ impl<'b> ERC20<'b> {
 
     fn render_approve(
         &self,
+        chain_id: &[u8],
         item_n: u8,
         title: &mut [u8],
         message: &mut [u8],
@@ -393,9 +404,48 @@ impl<'b> ERC20<'b> {
                 let label = pic_str!(b"Amount");
                 title[..label.len()].copy_from_slice(label);
 
-                format_approve_amount(value, contract_address, message, page)
+                format_approve_amount(value, contract_address, chain_id, message, page)
             }
             _ => Err(ViewError::NoData),
+        }
+    }
+}
+
+impl ERC20<'_> {
+    /// Render item `item_n` of a call made on the chain `chain_id` (its
+    /// big-endian bytes).
+    ///
+    /// The token allow-list is keyed on the chain as well as the contract:
+    /// the same address on another chain can hold any contract at all, so an
+    /// amount is shown with the symbol and decimals of an allow-listed token
+    /// only on the chain that entry is for. Anywhere else it is shown as the
+    /// raw integer, next to the contract address.
+    pub fn render_item_on_chain(
+        &self,
+        chain_id: &[u8],
+        item_n: u8,
+        title: &mut [u8],
+        message: &mut [u8],
+        page: u8,
+    ) -> Result<u8, ViewError> {
+        match item_n {
+            0 => {
+                let title_content = pic_str!(b"ERC-20");
+                title[..title_content.len()].copy_from_slice(title_content);
+
+                handle_ui_message(self.method_name(), message, page)
+            }
+            _x @ 1.. => match &self {
+                ERC20::Transfer { .. } => {
+                    self.render_transfer(chain_id, item_n - 1, title, message, page)
+                }
+                ERC20::TransferFrom { .. } => {
+                    self.render_transfer_from(chain_id, item_n - 1, title, message, page)
+                }
+                ERC20::Approve { .. } => {
+                    self.render_approve(chain_id, item_n - 1, title, message, page)
+                }
+            },
         }
     }
 }
@@ -411,6 +461,8 @@ impl DisplayableItem for ERC20<'_> {
         Ok(1 + items)
     }
 
+    /// Render as a call on an unknown chain: no token label. Transactions
+    /// render through [`ERC20::render_item_on_chain`] with their chain ID.
     fn render_item(
         &self,
         item_n: u8,
@@ -418,21 +470,19 @@ impl DisplayableItem for ERC20<'_> {
         message: &mut [u8],
         page: u8,
     ) -> Result<u8, ViewError> {
-        match item_n {
-            0 => {
-                let title_content = pic_str!(b"ERC-20");
-                title[..title_content.len()].copy_from_slice(title_content);
+        self.render_item_on_chain(&[], item_n, title, message, page)
+    }
+}
 
-                handle_ui_message(self.method_name(), message, page)
-            }
-            _x @ 1.. => match &self {
-                ERC20::Transfer { .. } => self.render_transfer(item_n - 1, title, message, page),
-                ERC20::TransferFrom { .. } => {
-                    self.render_transfer_from(item_n - 1, title, message, page)
-                }
-                ERC20::Approve { .. } => self.render_approve(item_n - 1, title, message, page),
-            },
-        }
+/// The symbol and decimals of the allow-listed ERC-20 at `contract_address`
+/// on the chain `chain_id` (its big-endian bytes), if there is one.
+///
+/// Every entry of [`get_token_info`] is a C-Chain mainnet contract, so no
+/// other chain (Fuji, the local network, any other EVM chain) gets a label.
+fn token_info(chain_id: &[u8], contract_address: &Address) -> Option<(&'static [u8], u8)> {
+    match bytes_to_u64(chain_id) {
+        Ok(id) if id == AVAX_C_CHAIN_MAINNET_ID => get_token_info(contract_address.raw_address()),
+        _ => None,
     }
 }
 
@@ -574,11 +624,12 @@ fn is_max_u256(value: &BorrowedU256) -> bool {
 // Variant of `format_token_amount` used by `approve` only: when `value`
 // is MAX_UINT256 (the conventional "infinite allowance" sentinel) the
 // rendered amount becomes `Unlimited <SYMBOL>` (or just `Unlimited` for
-// tokens not in the static allowlist). All other values fall through to
-// the standard decimal rendering.
+// tokens not in the static allowlist for this chain). All other values
+// fall through to the standard decimal rendering.
 fn format_approve_amount(
     value: &BorrowedU256,
     contract_address: &Address,
+    chain_id: &[u8],
     message: &mut [u8],
     page: u8,
 ) -> Result<u8, ViewError> {
@@ -588,7 +639,7 @@ fn format_approve_amount(
         buf[..prefix.len()].copy_from_slice(prefix);
         let mut len = prefix.len();
 
-        if let Some((symbol, _decimals)) = get_token_info(contract_address.raw_address()) {
+        if let Some((symbol, _decimals)) = token_info(chain_id, contract_address) {
             // Today the longest symbol in `get_token_info` is 7 bytes
             // ("1INCH.e" / "ALPHA.e" / "SUSHI.e" / "INFRA.e"); worst-case
             // total is 17 bytes. Catch a future allowlist entry that would
@@ -604,20 +655,19 @@ fn format_approve_amount(
         return handle_ui_message(&buf[..len], message, page);
     }
 
-    format_token_amount(value, contract_address, message, page)
+    format_token_amount(value, contract_address, chain_id, message, page)
 }
 
 // Helper function to format token amounts with decimals and symbols
 pub fn format_token_amount(
     value: &BorrowedU256,
     contract_address: &Address,
+    chain_id: &[u8],
     message: &mut [u8],
     page: u8,
 ) -> Result<u8, ViewError> {
-    let contract_bytes = contract_address.raw_address();
-
     // Get token info directly
-    if let Some((symbol, decimals)) = get_token_info(contract_bytes) {
+    if let Some((symbol, decimals)) = token_info(chain_id, contract_address) {
         debug_assert!(symbol.len() <= MAX_SYMBOL_LEN);
         return format_amount_with_token(value, symbol, decimals, message, page);
     }
@@ -862,6 +912,9 @@ mod tests {
     // Arbitrary address NOT in `get_token_info`.
     const UNKNOWN_TOKEN_ADDR: [u8; ADDRESS_LEN] = [0xee; ADDRESS_LEN];
 
+    // C-Chain mainnet ID (43114), the chain every allow-list entry is for
+    const C_CHAIN: &[u8] = &[0xa8, 0x6a];
+
     fn make_address(bytes: &[u8; ADDRESS_LEN]) -> Address<'_> {
         let mut out = MaybeUninit::<Address>::uninit();
         Address::from_bytes_into(bytes, &mut out).unwrap();
@@ -880,7 +933,7 @@ mod tests {
         let address = make_address(&USDC_E_ADDR);
 
         let mut message = [0u8; MAX_BUFFER_SIZE];
-        format_approve_amount(&value, &address, &mut message, 0).unwrap();
+        format_approve_amount(&value, &address, C_CHAIN, &mut message, 0).unwrap();
 
         assert_eq!(rendered(&message), b"Unlimited USDC.e");
     }
@@ -892,9 +945,49 @@ mod tests {
         let address = make_address(&UNKNOWN_TOKEN_ADDR);
 
         let mut message = [0u8; MAX_BUFFER_SIZE];
-        format_approve_amount(&value, &address, &mut message, 0).unwrap();
+        format_approve_amount(&value, &address, C_CHAIN, &mut message, 0).unwrap();
 
         assert_eq!(rendered(&message), b"Unlimited");
+    }
+
+    // V-031: the allow-list holds C-Chain mainnet contracts. The same
+    // address on another chain, Fuji and the local network included, can
+    // hold any contract, so its amounts are not labelled there.
+    #[test]
+    fn erc20_token_label_only_on_its_chain() {
+        let address = make_address(&USDC_ADDR);
+        let max = [0xffu8; 32];
+        let max = BorrowedU256::new(&max).unwrap();
+        let one = [0x0f, 0x42, 0x40];
+        let one = BorrowedU256::new(&one).unwrap();
+
+        let render = |chain_id: &[u8], value: &BorrowedU256, approve: bool| {
+            let mut message = [0u8; MAX_BUFFER_SIZE];
+            let res = if approve {
+                format_approve_amount(value, &address, chain_id, &mut message, 0)
+            } else {
+                format_token_amount(value, &address, chain_id, &mut message, 0)
+            };
+            assert_eq!(res, Ok(1));
+            std::string::String::from_utf8(rendered(&message).to_vec()).unwrap()
+        };
+
+        assert_eq!(render(C_CHAIN, &one, false), "1.000000 USDC");
+        assert_eq!(render(C_CHAIN, &max, true), "Unlimited USDC");
+        // the same value with leading zero bytes
+        assert_eq!(render(&[0, 0, 0xa8, 0x6a], &one, false), "1.000000 USDC");
+
+        for chain_id in [
+            &[0xa8, 0x69][..], // Fuji
+            &[0xa8, 0x68],     // local
+            &[1],              // Ethereum
+            &[2],
+            &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa8, 0x6a], // 9 bytes
+            &[],
+        ] {
+            assert_eq!(render(chain_id, &one, false), "1000000", "{chain_id:?}");
+            assert_eq!(render(chain_id, &max, true), "Unlimited", "{chain_id:?}");
+        }
     }
 
     #[test]
@@ -910,7 +1003,7 @@ mod tests {
         let address = make_address(&UNKNOWN_TOKEN_ADDR);
 
         let mut message = [0u8; MAX_BUFFER_SIZE];
-        format_approve_amount(&value, &address, &mut message, 0).unwrap();
+        format_approve_amount(&value, &address, C_CHAIN, &mut message, 0).unwrap();
 
         assert!(
             !rendered(&message).starts_with(b"Unlimited"),
@@ -968,9 +1061,9 @@ mod tests {
             let address = make_address(contract);
             let mut message = [0u8; 128];
             let res = if approve {
-                format_approve_amount(&value, &address, &mut message, 0)
+                format_approve_amount(&value, &address, C_CHAIN, &mut message, 0)
             } else {
-                format_token_amount(&value, &address, &mut message, 0)
+                format_token_amount(&value, &address, C_CHAIN, &mut message, 0)
             };
             assert_eq!(res, Ok(1), "{expected}");
             assert_eq!(rendered(&message), expected.as_bytes());
@@ -989,9 +1082,9 @@ mod tests {
         let address = make_address(&USDC_E_ADDR);
 
         let mut message = [0u8; MAX_BUFFER_SIZE];
-        assert!(format_approve_amount(&value, &address, &mut message, 0).is_ok());
-        assert!(format_approve_amount(&value, &address, &mut message, 1).is_ok());
-        assert!(format_approve_amount(&value, &address, &mut message, 7).is_ok());
+        assert!(format_approve_amount(&value, &address, C_CHAIN, &mut message, 0).is_ok());
+        assert!(format_approve_amount(&value, &address, C_CHAIN, &mut message, 1).is_ok());
+        assert!(format_approve_amount(&value, &address, C_CHAIN, &mut message, 7).is_ok());
     }
 
     #[test]
