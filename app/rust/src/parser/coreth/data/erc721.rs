@@ -26,7 +26,7 @@ use crate::{
     handlers::{handle_ui_message, resources::NFT_INFO},
     parser::{
         coreth::native::render_u256, Address, DisplayableItem, FromBytes, NftInfo, ParserError,
-        ADDRESS_LEN, ETH_ARG_LEN, U64_SIZE,
+        ETH_ARG_LEN, U64_SIZE,
     },
 };
 
@@ -141,16 +141,12 @@ impl<'b> FromBytes<'b> for BaseTransfer<'b> {
         let out = out.as_mut_ptr();
 
         let from = unsafe { &mut *addr_of_mut!((*out).from).cast() };
-        let (rem, address) = take(ETH_ARG_LEN)(input)?;
-
-        //the first N bytes are for padding and are zeros
-        let _ = Address::from_bytes_into(&address[ETH_ARG_LEN - ADDRESS_LEN..], from)?;
+        // the 12 high bytes of the word must be zero
+        let rem = Address::from_abi_word_into(input, from)?;
 
         let to = unsafe { &mut *addr_of_mut!((*out).to).cast() };
-        let (rem, address) = take(ETH_ARG_LEN)(rem)?;
-
-        //the first N bytes are for padding and are zeros
-        let _ = Address::from_bytes_into(&address[ETH_ARG_LEN - ADDRESS_LEN..], to)?;
+        // the 12 high bytes of the word must be zero
+        let rem = Address::from_abi_word_into(rem, to)?;
 
         // do not waste gas
         let to = unsafe { &*to.as_ptr() };
@@ -338,9 +334,8 @@ impl<'b> FromBytes<'b> for Approve<'b> {
         let out = out.as_mut_ptr();
 
         let spender = unsafe { &mut *addr_of_mut!((*out).controller).cast() };
-        let (rem, address) = take(ETH_ARG_LEN)(input)?;
-        //the first N bytes are for padding and are zeros
-        let _ = Address::from_bytes_into(&address[ETH_ARG_LEN - ADDRESS_LEN..], spender)?;
+        // the 12 high bytes of the word must be zero
+        let rem = Address::from_abi_word_into(input, spender)?;
 
         // token id
         let (rem, token_id) = take(ETH_ARG_LEN)(rem)?;
@@ -385,9 +380,8 @@ impl<'b> FromBytes<'b> for ApprovalForAll<'b> {
         let out = out.as_mut_ptr();
 
         let spender = unsafe { &mut *addr_of_mut!((*out).controller).cast() };
-        let (rem, address) = take(ETH_ARG_LEN)(input)?;
-        //the first N bytes are for padding and are zeros
-        let _ = Address::from_bytes_into(&address[ETH_ARG_LEN - ADDRESS_LEN..], spender)?;
+        // the 12 high bytes of the word must be zero
+        let rem = Address::from_abi_word_into(input, spender)?;
 
         // Get approval
         let (rem, approval) = take(ETH_ARG_LEN)(rem)?;
@@ -800,6 +794,87 @@ mod tests {
         let data = args(APPROVAL_FOR_ALL_ARGS, &[0x01]);
         let mut out = MaybeUninit::<ApprovalForAll>::uninit();
         assert!(ApprovalForAll::from_bytes_into(&data, &mut out).is_err());
+    }
+
+    /// `args` with byte `at` of its 32-byte word `word` set to 0x01
+    fn dirty(hex_str: &str, word: usize, at: usize) -> std::vec::Vec<u8> {
+        let mut v = args(hex_str, &[]);
+        v[word * ETH_ARG_LEN + at] = 0x01;
+        v
+    }
+
+    // V-074: an ABI address word whose 12 high bytes are not zero is signed
+    // as a whole, so it must not be shown as the address in its low bytes.
+    #[test]
+    fn erc721_dirty_address_padding_rejected() {
+        type Parse = fn(&[u8]) -> Result<(), ParserError>;
+        fn transfer_from(data: &[u8]) -> Result<(), ParserError> {
+            let mut out = MaybeUninit::<TransferFrom>::uninit();
+            TransferFrom::from_bytes_into(data, &mut out)
+                .map(|_| ())
+                .map_err(Into::into)
+        }
+        fn safe_transfer_from(data: &[u8]) -> Result<(), ParserError> {
+            let mut out = MaybeUninit::<SafeTransferFrom>::uninit();
+            SafeTransferFrom::parse_into(data, false, &mut out)
+        }
+        fn safe_transfer_from_data(data: &[u8]) -> Result<(), ParserError> {
+            // followed by the canonical encoding of empty bytes
+            let mut data = data.to_vec();
+            data.extend_from_slice(&[0; 2 * ETH_ARG_LEN]);
+            data[4 * ETH_ARG_LEN - 1] = SafeTransferFrom::DATA_OFFSET;
+            let mut out = MaybeUninit::<SafeTransferFrom>::uninit();
+            SafeTransferFrom::parse_into(&data, true, &mut out)
+        }
+        fn approve(data: &[u8]) -> Result<(), ParserError> {
+            let mut out = MaybeUninit::<Approve>::uninit();
+            Approve::from_bytes_into(data, &mut out)
+                .map(|_| ())
+                .map_err(Into::into)
+        }
+        fn approval_for_all(data: &[u8]) -> Result<(), ParserError> {
+            let mut out = MaybeUninit::<ApprovalForAll>::uninit();
+            ApprovalForAll::from_bytes_into(data, &mut out)
+                .map(|_| ())
+                .map_err(Into::into)
+        }
+
+        // (name, parser, arguments, address words)
+        let cases: [(&str, Parse, &str, &[usize]); 5] = [
+            ("transferFrom", transfer_from, TRANSFER_FROM_ARGS, &[0, 1]),
+            (
+                "safeTransferFrom",
+                safe_transfer_from,
+                TRANSFER_FROM_ARGS,
+                &[0, 1],
+            ),
+            (
+                "safeTransferFrom(bytes)",
+                safe_transfer_from_data,
+                TRANSFER_FROM_ARGS,
+                &[0, 1],
+            ),
+            ("approve", approve, APPROVE_ARGS, &[0]),
+            (
+                "setApprovalForAll",
+                approval_for_all,
+                APPROVAL_FOR_ALL_ARGS,
+                &[0],
+            ),
+        ];
+
+        for (name, parse, hex_str, words) in cases {
+            assert_eq!(parse(&args(hex_str, &[])), Ok(()), "{name}");
+            for &word in words {
+                for at in [0, ETH_ARG_LEN - crate::parser::ADDRESS_LEN - 1] {
+                    assert_eq!(
+                        parse(&dirty(hex_str, word, at)),
+                        Err(ParserError::InvalidAddress),
+                        "{name}: word {word} byte {at}"
+                    );
+                }
+            }
+        }
     }
 
     // setApprovalForAll(address,bool) with an arbitrary 32-byte `approved` word.
