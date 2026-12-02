@@ -263,11 +263,11 @@ __Z_INLINE void handleSignAvaxTx(volatile uint32_t *flags, volatile uint32_t *tx
     *flags |= IO_ASYNCH_REPLY;
 }
 
-// Sign-hash review items. zxlib asks for item -1 (0xFF) to title the review:
-// on Nano for REVIEW_GROUP_TXN, on NBGL for every review.
-static zxerr_t sign_hash_getItem(int8_t displayIdx, char *outKey, uint16_t outKeyLen, char *outVal, uint16_t outValLen,
+// Sign-hash review items. zxlib asks for item VIEW_INTRO_DISPLAY_IDX to title
+// the review: on Nano for REVIEW_GROUP_TXN, on NBGL for every review.
+static zxerr_t sign_hash_getItem(uint8_t displayIdx, char *outKey, uint16_t outKeyLen, char *outVal, uint16_t outValLen,
                                  uint8_t pageIdx, uint8_t *pageCount) {
-    if (displayIdx == -1) {
+    if (displayIdx == VIEW_INTRO_DISPLAY_IDX) {
         snprintf(outKey, outKeyLen, "Sign hash");
         // Not snprintf: it zero-fills all outValLen bytes, and zxlib's Nano
         // REVIEW_GROUP_TXN title passes MAX_CHARS_PER_VALUE1_LINE (4096 on
